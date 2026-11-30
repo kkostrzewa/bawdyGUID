@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 
-import sys
+import argparse
+from functools import lru_cache
+import random
 import re
+from pathlib import Path
 from urllib.request import urlopen
-from english_words import english_words_lower_alpha_set
+
 from alive_progress import alive_bar
+try:
+    from english_words import english_words_lower_alpha_set
+except ImportError:
+    from english_words import get_english_words_set
+    english_words_lower_alpha_set = get_english_words_set(
+        ("gcide", "web2"), alpha=True, lower=True
+    )
 
-if len(sys.argv) != 2:
-    print(f"USAGE: {sys.argv[0]} [OUTFILE]")
-    raise Exception('bad arguments')
-outfileName = sys.argv[1]
 
-maxProgressBarDepth = 6
+GUID_LENGTH = 32
+BAD_WORDS_URL = "https://www.cs.cmu.edu/~biglou/resources/bad-words.txt"
 
 # 1337 subs, from https://nedbatchelder.com/text/hexwords.html
 sub1337 = [
@@ -28,104 +35,158 @@ sub1337 = [
     ('t', '7')
 ]
 
-isHexCharsRegex = re.compile('^[0-9a-f]+$')
-guidGenRegex = re.compile('^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,12})$')
+isHexCharsRegex = re.compile(r"^[0-9a-f]+$")
+guidGenRegex = re.compile(r"^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,12})$")
 
 # read the cursed words
-badWords = {ii.decode('utf-8').strip() for ii in urlopen("https://www.cs.cmu.edu/~biglou/resources/bad-words.txt")}
-
 # return a set of all GUID compliant ([0-9a-f]) 1337 words for argument *word*
+@lru_cache(maxsize=None)
 def guidify(word):
     ret = set()
-    
-    # iterate through every combination of 1337 substitutions
-    for use1337Sub in range(0, 2 ** len(sub1337)):
+    applicable = [replacement for replacement in sub1337 if replacement[0] in word]
+
+    for use1337Sub in range(0, 2 ** len(applicable)):
         subWord = word
 
-        # attempt to apply each replacement in turn
-        for ii in range(len(sub1337)):
+        for ii in range(len(applicable)):
             if (2**ii) & use1337Sub:
-                subWord = subWord.replace(sub1337[ii][0], sub1337[ii][1])
+                subWord = subWord.replace(applicable[ii][0], applicable[ii][1])
         
         # if we are 0-9a-f, then accept
         if isHexCharsRegex.match(subWord):
             ret |= { subWord }
     return ret
 
-# build our set of guidified words
-with alive_bar(len(badWords | english_words_lower_alpha_set)) as progressBar:
-    progressBar.text('Cultivating impropriety ...')
-    lcGuidifiedWords = []
-    for word in (badWords | english_words_lower_alpha_set| english_words_lower_alpha_set):
-        progressBar()
-        g = guidify(word)
-        if (g):
-            lcGuidifiedWords.append({'word':word, 'guidWords':g})
+def read_bad_words():
+    with urlopen(BAD_WORDS_URL, timeout=15) as response:
+        return {line.decode("utf-8").strip().lower() for line in response if line.strip()}
 
-print(f"guidified words len {len(lcGuidifiedWords)}, guidified bad words len {len([ii for ii in lcGuidifiedWords if ii['word'] in badWords])}");
 
-# add guid words to cwords collection, as long as there is lenAvail space to add
-# recurse like hell
-# return true if we've added words to the collection, so we get the biggest collection 
-# possible
-def addWords(outfile, cwords, lenAvail, recursionLevel, progressBar):
-    # donezo test
-    if lenAvail <= 0:
-        return False
+def build_guidified_words(words, bad_words):
+    entries = []
+    eligible_words = sorted(word for word in words if len(word) <= GUID_LENGTH)
+    with alive_bar(len(eligible_words), title="Cultivating impropriety") as progress:
+        for word in eligible_words:
+            progress()
+            guid_words = guidify(word)
+            if guid_words:
+                entries.append({
+                    "word": word,
+                    "guid_words": tuple(sorted(guid_words)),
+                    "bad": word in bad_words,
+                })
+    return entries
 
-    # advance the progress bar 
-    if (recursionLevel <= maxProgressBarDepth):
-        progressBar()
 
-    wordsAdded = False
-    for ii in lcGuidifiedWords:
-        for gword in ii['guidWords']:
-            if len(gword) <= lenAvail:
-                wordsAdded = True
-                cwordsAdd = cwords + [{'word':ii['word'], 'gword':gword}]
-                # try to add words. if we can't add any more, "process" them
-                if not addWords(outfile, cwordsAdd, lenAvail - len(gword), recursionLevel+1, progressBar):
-                    processGuidSentence(outfile, cwordsAdd)
-    
-    return wordsAdded
+def dash_alignment(word_entries):
+    position = 0
+    remaining = [8, 12, 16, 20]
+    for entry in word_entries:
+        position += len(entry["gword"])
+        if position > remaining[0]:
+            return False
+        if position == remaining[0]:
+            remaining.pop(0)
+            if not remaining:
+                return True
+    return False
 
-# a GUID word was found. process it.
-def processGuidSentence(outfile, cwords):
-    # are gword boundries aligned with GUID -'s (found at positions 8, 12, 16, 20)?
-    bpos = 0    # word break position
-    guidDashPos = [8, 12, 16, 20]   # GUID dash positions
-    hasBadWords = False
-    for ii in cwords:
-        bpos += len(ii['gword'])
-        hasBadWords |= ii['word'] in badWords
-        if len(guidDashPos) == 0:   # we have a winner!
-            break
-        elif bpos > guidDashPos[0]: # we overlapped a -. sorry
-            break
-        elif bpos == guidDashPos[0]: # we aligned to a -, move to next one
-            guidDashPos.pop(0)
-    dashAligned = len(guidDashPos) == 0
 
-    # filter out uninteresting data
-    if not hasBadWords:
-        return
-    # no repeating words. so boring
-    if len([v for i, v in enumerate(cwords) if i == 0 or v != cwords[i - 1]]) != len(cwords):
-        return
-
-    # generate GUID and some attributes about GUID in a dict
-    m = guidGenRegex.match(''.join([ii['gword'] for ii in cwords]))
-    out = {
-        'GUID': f"{m[1]:0<8}-{m[2]:0<4}-{m[3]:0<4}-{m[4]:0<4}-{m[5]:0<12}",
-        'words': ' '.join([ii['word'] for ii in cwords]),
-        'wordCount': len(cwords),
-        'zfill': len(m[0])!=32,
-        'dashAligned': dashAligned,
-        'hasBadWords': hasBadWords,
+def format_candidate(word_entries):
+    guid = "".join(entry["gword"] for entry in word_entries)
+    match = guidGenRegex.fullmatch(guid)
+    if not match:
+        return None
+    return {
+        "GUID": f"{match[1]:0<8}-{match[2]:0<4}-{match[3]:0<4}-{match[4]:0<4}-{match[5]:0<12}",
+        "words": " ".join(entry["word"] for entry in word_entries),
+        "wordCount": len(word_entries),
+        "zfill": len(match[0]) != GUID_LENGTH,
+        "dashAligned": dash_alignment(word_entries),
+        "hasBadWords": any(entry["word_bad"] for entry in word_entries),
     }
-    outfile.write(str(out)+'\n')
 
-# start the recursive process
-with open(outfileName, 'w') as outfile, alive_bar(len(lcGuidifiedWords)**maxProgressBarDepth) as progressBar:
-    progressBar.text('Fomenting ribaldry...')
-    addWords(outfile, [], 32, 0, progressBar)
+
+def generate_candidates(entries, limit, beam_width, seed):
+    rng = random.Random(seed)
+    bad_entries = [entry for entry in entries if entry["bad"]]
+    normal_entries = [entry for entry in entries if not entry["bad"]]
+    if not bad_entries:
+        return []
+
+    beams = {0: [([], False)]}
+    candidates = {}
+    for length in range(GUID_LENGTH + 1):
+        states = beams.pop(length, [])
+        if not states:
+            continue
+
+        if length == GUID_LENGTH:
+            for word_entries, has_bad in states:
+                if has_bad:
+                    candidate = format_candidate(word_entries)
+                    if candidate:
+                        candidates[candidate["GUID"]] = candidate
+                        if len(candidates) >= limit:
+                            return list(candidates.values())
+            continue
+
+        remaining = GUID_LENGTH - length
+        next_states = []
+        for word_entries, has_bad in states:
+            last_word = word_entries[-1]["word"] if word_entries else None
+            choices = normal_entries
+            if not has_bad:
+                choices = bad_entries
+
+            rng.shuffle(choices)
+            for entry in choices[:beam_width]:
+                for guid_word in entry["guid_words"]:
+                    if len(guid_word) > remaining or entry["word"] == last_word:
+                        continue
+                    used = word_entries + [{
+                        "word": entry["word"],
+                        "gword": guid_word,
+                        "word_bad": entry["bad"],
+                    }]
+                    next_states.append((used, has_bad or entry["bad"]))
+
+        rng.shuffle(next_states)
+        next_states = next_states[:beam_width]
+        grouped = {}
+        for word_entries, has_bad in next_states:
+            used = sum(len(entry["gword"]) for entry in word_entries)
+            grouped.setdefault(used, []).append((word_entries, has_bad))
+        for used, grouped_states in grouped.items():
+            if used <= GUID_LENGTH:
+                beams.setdefault(used, []).extend(grouped_states[:beam_width])
+
+    return list(candidates.values())
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Generate bawdy GUIDs.")
+    parser.add_argument("outfile", type=Path)
+    parser.add_argument("--limit", type=int, default=1000)
+    parser.add_argument("--beam-width", type=int, default=256)
+    parser.add_argument("--seed", type=int, default=1)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if args.limit < 1 or args.beam_width < 1:
+        raise SystemExit("--limit and --beam-width must be positive")
+
+    bad_words = read_bad_words()
+    entries = build_guidified_words(bad_words | english_words_lower_alpha_set, bad_words)
+    candidates = generate_candidates(entries, args.limit, args.beam_width, args.seed)
+
+    with args.outfile.open("w", encoding="utf-8") as outfile:
+        for candidate in candidates:
+            outfile.write(str(candidate) + "\n")
+    print(f"found {len(candidates)} GUID candidates")
+
+
+if __name__ == "__main__":
+    main()
