@@ -5,23 +5,46 @@ My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to 
 
 ## installing
 - python 3
+- Java and a local [LanguageTool server](https://dev.languagetool.org/http-server)
+- CPU-only PyTorch: `python3 -m pip install torch --index-url https://download.pytorch.org/whl/cpu`
 - `pip install -r requirements.txt`
 
 ## running
-- `python3 bawdyGUID.py [OUTFILE] [--limit COUNT] [--beam-width WIDTH] [--seed SEED]`
+- `python3 bawdyGUID.py [OUTFILE] [--limit COUNT] [--beam-width WIDTH] [--seed SEED] [--max-language-model-loss SCORE]`
 
-The generator uses a bounded beam search instead of recursively exploring every
-word combination. This makes it practical to run for large dictionaries:
+Start LanguageTool locally on port 8081 before running the generator. From the
+extracted LanguageTool directory:
 
 ```sh
-python3 bawdyGUID.py results.txt --limit 1000 --beam-width 256 --seed 1
+java -cp languagetool-server.jar org.languagetool.server.HTTPServer --port 8081
+```
+
+The generator keeps common words, classifies them into sentence roles, and
+searches grammatical sentence patterns with a bounded beam:
+
+```sh
+python3 bawdyGUID.py results.txt --limit 10 --beam-width 256 --seed 1
 ```
 
 ## guts
-Search an english dictionary and its 1337 substitutions using a bounded beam.
-The search requires at least one cursed word and avoids repeating the previous
-word. Generated candidates include their GUID, words, and attributes such as
-dash alignment.
+Searches use words with a minimum Zipf frequency of 3.5, excluding rare
+dictionary entries that confused the parser. spaCy classifies the remaining
+GUID-encodable words by sentence role, then the search combines them only in
+simple subject/verb/object and related sentence patterns. A spaCy parse must
+also find a finite root verb with its subject. A candidate must use at least
+one cursed word, total exactly 32 hexadecimal characters, and not repeat a
+word consecutively.
+
+Completed candidates are checked by the local LanguageTool server and kept
+only when it reports no grammar errors. Spelling and style matches are ignored.
+DistilGPT2 ranks the remaining candidates by language-model score; it is a
+plausibility heuristic, not semantic validation. The default maximum average
+token loss is 6.5; lower values are stricter, while higher values admit less
+plausible results. The output may contain fewer than `--limit` candidates, or
+none. DistilGPT2 downloads on first run (about 350 MB); scoring runs locally.
+Candidate text is sent only to the local LanguageTool server and parser.
+A second, indeterminate progress bar tracks search states and candidate checks;
+its count is activity, not a percentage of total work.
 
 ## AI assistance
 AI tools may be used to assist with development. Changes are reviewed by the
@@ -30,8 +53,10 @@ maintainers.
 ```mermaid
 flowchart TD
     Start --> guidify
-    guidify --> lcGuidifiedWords
-    lcGuidifiedWords --> boundedBeam
+    guidify --> commonWords
+    commonWords --> sentenceRoles
+    sentenceRoles --> sentenceTemplates
+    sentenceTemplates --> boundedBeam
     boundedBeam --> formatCandidate
 ```
 
