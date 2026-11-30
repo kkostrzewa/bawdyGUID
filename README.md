@@ -5,21 +5,34 @@ My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to 
 
 ## installing
 - python 3
-- `pip install english_words alive_progress`
+- `pip install -r requirements.txt`
 
 ## running
-- `bawdyGUID.py [OUTFILE]`
+- `python3 bawdyGUID.py [OUTFILE] [--limit COUNT] [--beam-width WIDTH] [--seed SEED]`
+
+The generator uses a bounded beam search instead of recursively exploring every
+word combination. This makes it practical to run for large dictionaries:
+
+```sh
+python3 bawdyGUID.py results.txt --limit 1000 --beam-width 256 --seed 1
+```
 
 ## guts
-Recurse through an english dictionary and add words along with 1337 substitutions. 1337 substitutions are iterated through and every combination is applied (see *guidify*). *processGuidSentence* receives each GUID 'sentence' and outputs a dict of the sentence and attributes (are our words aligned on GUID dashes, etc.), so subjective judgements can be made (would a screen cap of that be a dict pic?).
+Search an english dictionary and its 1337 substitutions using a bounded beam.
+The search requires at least one cursed word and avoids repeating the previous
+word. Generated candidates include their GUID, words, and attributes such as
+dash alignment.
+
+## AI assistance
+AI tools may be used to assist with development. Changes are reviewed by the
+maintainers.
 
 ```mermaid
 flowchart TD
     Start --> guidify
     guidify --> lcGuidifiedWords
-    lcGuidifiedWords --> addWords
-    addWords --> addWords
-    addWords --> processGuidSentence
+    lcGuidifiedWords --> boundedBeam
+    boundedBeam --> formatCandidate
 ```
 
 ## references
