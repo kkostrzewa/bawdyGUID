@@ -2,12 +2,13 @@
 
 import argparse
 from functools import lru_cache
+from pathlib import Path
 import random
 import re
-from pathlib import Path
 from urllib.request import urlopen
 
 from alive_progress import alive_bar
+
 try:
     from english_words import english_words_lower_alpha_set
 except ImportError:
@@ -21,51 +22,68 @@ GUID_LENGTH = 32
 BAD_WORDS_URL = "https://www.cs.cmu.edu/~biglou/resources/bad-words.txt"
 
 # 1337 subs, from https://nedbatchelder.com/text/hexwords.html
-sub1337 = [
-    ('for', '4'),
-    ('four', '4'),
-    ('to', '2'),
-    ('ate', '8'),
-    ('ten', '10'),
-    ('g', '6'),
-    ('l', '1'),
-    ('i', '1'),
-    ('o', '0'),
-    ('s', '5'),
-    ('t', '7')
+SUBSTITUTIONS = [
+    ("for", "4"),
+    ("four", "4"),
+    ("to", "2"),
+    ("ate", "8"),
+    ("ten", "10"),
+    ("g", "6"),
+    ("l", "1"),
+    ("i", "1"),
+    ("o", "0"),
+    ("s", "5"),
+    ("t", "7"),
 ]
 
-isHexCharsRegex = re.compile(r"^[0-9a-f]+$")
-guidGenRegex = re.compile(r"^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,4})([0-9a-f]{0,12})$")
+HEX_CHARS_RE = re.compile(r"^[0-9a-f]+$")
+GUID_RE = re.compile(
+    r"^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})"
+    r"([0-9a-f]{0,4})([0-9a-f]{0,12})$"
+)
 
-# read the cursed words
+
 # return a set of all GUID compliant ([0-9a-f]) 1337 words for argument *word*
 @lru_cache(maxsize=None)
 def guidify(word):
-    ret = set()
-    applicable = [replacement for replacement in sub1337 if replacement[0] in word]
+    guid_words = set()
+    applicable_substitutions = [
+        replacement for replacement in SUBSTITUTIONS
+        if replacement[0] in word
+    ]
 
-    for use1337Sub in range(0, 2 ** len(applicable)):
-        subWord = word
+    for substitution_mask in range(2 ** len(applicable_substitutions)):
+        substituted_word = word
 
-        for ii in range(len(applicable)):
-            if (2**ii) & use1337Sub:
-                subWord = subWord.replace(applicable[ii][0], applicable[ii][1])
-        
+        for index, (source, replacement) in enumerate(
+            applicable_substitutions
+        ):
+            if (2**index) & substitution_mask:
+                substituted_word = substituted_word.replace(
+                    source, replacement
+                )
+
         # if we are 0-9a-f, then accept
-        if isHexCharsRegex.match(subWord):
-            ret |= { subWord }
-    return ret
+        if HEX_CHARS_RE.match(substituted_word):
+            guid_words.add(substituted_word)
+    return guid_words
+
 
 def read_bad_words():
     with urlopen(BAD_WORDS_URL, timeout=15) as response:
-        return {line.decode("utf-8").strip().lower() for line in response if line.strip()}
+        return {
+            line.decode("utf-8").strip().lower()
+            for line in response
+            if line.strip()
+        }
 
 
 def build_guidified_words(words, bad_words):
     entries = []
     eligible_words = sorted(word for word in words if len(word) <= GUID_LENGTH)
-    with alive_bar(len(eligible_words), title="Cultivating impropriety") as progress:
+    with alive_bar(
+        len(eligible_words), title="Cultivating impropriety"
+    ) as progress:
         for word in eligible_words:
             progress()
             guid_words = guidify(word)
@@ -80,25 +98,28 @@ def build_guidified_words(words, bad_words):
 
 def dash_alignment(word_entries):
     position = 0
-    remaining = [8, 12, 16, 20]
+    remaining_dash_positions = [8, 12, 16, 20]
     for entry in word_entries:
         position += len(entry["gword"])
-        if position > remaining[0]:
+        if position > remaining_dash_positions[0]:
             return False
-        if position == remaining[0]:
-            remaining.pop(0)
-            if not remaining:
+        if position == remaining_dash_positions[0]:
+            remaining_dash_positions.pop(0)
+            if not remaining_dash_positions:
                 return True
     return False
 
 
 def format_candidate(word_entries):
     guid = "".join(entry["gword"] for entry in word_entries)
-    match = guidGenRegex.fullmatch(guid)
+    match = GUID_RE.fullmatch(guid)
     if not match:
         return None
     return {
-        "GUID": f"{match[1]:0<8}-{match[2]:0<4}-{match[3]:0<4}-{match[4]:0<4}-{match[5]:0<12}",
+        "GUID": (
+            f"{match[1]:0<8}-{match[2]:0<4}-{match[3]:0<4}-"
+            f"{match[4]:0<4}-{match[5]:0<12}"
+        ),
         "words": " ".join(entry["word"] for entry in word_entries),
         "wordCount": len(word_entries),
         "zfill": len(match[0]) != GUID_LENGTH,
@@ -108,7 +129,7 @@ def format_candidate(word_entries):
 
 
 def generate_candidates(entries, limit, beam_width, seed):
-    rng = random.Random(seed)
+    random_generator = random.Random(seed)
     bad_entries = [entry for entry in entries if entry["bad"]]
     normal_entries = [entry for entry in entries if not entry["bad"]]
     if not bad_entries:
@@ -122,8 +143,8 @@ def generate_candidates(entries, limit, beam_width, seed):
             continue
 
         if length == GUID_LENGTH:
-            for word_entries, has_bad in states:
-                if has_bad:
+            for word_entries, has_bad_word in states:
+                if has_bad_word:
                     candidate = format_candidate(word_entries)
                     if candidate:
                         candidates[candidate["GUID"]] = candidate
@@ -133,30 +154,37 @@ def generate_candidates(entries, limit, beam_width, seed):
 
         remaining = GUID_LENGTH - length
         next_states = []
-        for word_entries, has_bad in states:
+        for word_entries, has_bad_word in states:
             last_word = word_entries[-1]["word"] if word_entries else None
             choices = normal_entries
-            if not has_bad:
+            if not has_bad_word:
                 choices = bad_entries
 
-            rng.shuffle(choices)
+            random_generator.shuffle(choices)
             for entry in choices[:beam_width]:
                 for guid_word in entry["guid_words"]:
-                    if len(guid_word) > remaining or entry["word"] == last_word:
+                    if (
+                        len(guid_word) > remaining
+                        or entry["word"] == last_word
+                    ):
                         continue
                     used = word_entries + [{
                         "word": entry["word"],
                         "gword": guid_word,
                         "word_bad": entry["bad"],
                     }]
-                    next_states.append((used, has_bad or entry["bad"]))
+                    next_states.append(
+                        (used, has_bad_word or entry["bad"])
+                    )
 
-        rng.shuffle(next_states)
+        random_generator.shuffle(next_states)
         next_states = next_states[:beam_width]
         grouped = {}
-        for word_entries, has_bad in next_states:
+        for word_entries, has_bad_word in next_states:
             used = sum(len(entry["gword"]) for entry in word_entries)
-            grouped.setdefault(used, []).append((word_entries, has_bad))
+            grouped.setdefault(used, []).append(
+                (word_entries, has_bad_word)
+            )
         for used, grouped_states in grouped.items():
             if used <= GUID_LENGTH:
                 beams.setdefault(used, []).extend(grouped_states[:beam_width])
@@ -179,8 +207,12 @@ def main():
         raise SystemExit("--limit and --beam-width must be positive")
 
     bad_words = read_bad_words()
-    entries = build_guidified_words(bad_words | english_words_lower_alpha_set, bad_words)
-    candidates = generate_candidates(entries, args.limit, args.beam_width, args.seed)
+    entries = build_guidified_words(
+        bad_words | english_words_lower_alpha_set, bad_words
+    )
+    candidates = generate_candidates(
+        entries, args.limit, args.beam_width, args.seed
+    )
 
     with args.outfile.open("w", encoding="utf-8") as outfile:
         for candidate in candidates:
