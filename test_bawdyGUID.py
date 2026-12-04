@@ -30,6 +30,16 @@ class GuidTests(unittest.TestCase):
     def test_guidify_accepts_only_hex_words(self):
         self.assertIn("face", bawdyGUID.guidify("face"))
 
+    def test_guidify_applies_word_substitutions_only_to_exact_words(self):
+        self.assertIn("4", bawdyGUID.guidify("for"))
+        self.assertIn("4", bawdyGUID.guidify("four"))
+        self.assertIn("2", bawdyGUID.guidify("to"))
+        self.assertIn("8", bawdyGUID.guidify("ate"))
+        self.assertNotIn("be4e", bawdyGUID.guidify("before"))
+        self.assertNotIn("fa2", bawdyGUID.guidify("fato"))
+        self.assertNotIn("f8", bawdyGUID.guidify("fate"))
+        self.assertNotIn("10", bawdyGUID.guidify("ten"))
+
     def test_format_candidate_requires_guid_length(self):
         words = [
             {"word": "bad", "gword": "baba", "word_bad": True},

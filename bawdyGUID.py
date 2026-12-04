@@ -57,12 +57,13 @@ SENTENCE_TEMPLATES = (
 )
 
 # 1337 subs, from https://nedbatchelder.com/text/hexwords.html
-SUBSTITUTIONS = [
+WORD_SUBSTITUTIONS = [
     ("for", "4"),
     ("four", "4"),
     ("to", "2"),
     ("ate", "8"),
-    ("ten", "10"),
+]
+LETTER_SUBSTITUTIONS = [
     ("g", "6"),
     ("l", "1"),
     ("i", "1"),
@@ -88,20 +89,29 @@ CANONICAL_GUID_RE = re.compile(
 def guidify(word):
     guid_words = set()
     applicable_substitutions = [
-        replacement for replacement in SUBSTITUTIONS
-        if replacement[0] in word
+        (source, replacement, True)
+        for source, replacement in WORD_SUBSTITUTIONS
+        if source == word
     ]
+    applicable_substitutions.extend(
+        (source, replacement, False)
+        for source, replacement in LETTER_SUBSTITUTIONS
+        if source in word
+    )
 
     for substitution_mask in range(2 ** len(applicable_substitutions)):
         substituted_word = word
 
-        for index, (source, replacement) in enumerate(
+        for index, (source, replacement, whole_word) in enumerate(
             applicable_substitutions
         ):
             if (2**index) & substitution_mask:
-                substituted_word = substituted_word.replace(
-                    source, replacement
-                )
+                if whole_word:
+                    substituted_word = replacement
+                else:
+                    substituted_word = substituted_word.replace(
+                        source, replacement
+                    )
 
         # if we are 0-9a-f, then accept
         if HEX_CHARS_RE.match(substituted_word):

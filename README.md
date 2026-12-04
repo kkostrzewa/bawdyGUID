@@ -52,6 +52,10 @@ Candidate text is sent only to the local LanguageTool server and parser.
 A second, indeterminate progress bar tracks search states and candidate checks;
 its count is activity, not a percentage of total work.
 
+Letter substitutions apply within words, while `for`/`four`, `to`, and `ate`
+map to `4`, `2`, and `8` only when they are the complete word. This avoids
+changing unrelated words that happen to contain those letter sequences.
+
 ## AI assistance
 AI tools may be used to assist with development. Changes are reviewed by the
 maintainers.
