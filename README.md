@@ -10,7 +10,7 @@ My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to 
 - `pip install -r requirements.txt`
 
 ## running
-- `python3 bawdyGUID.py [OUTFILE] [--limit COUNT] [--beam-width WIDTH] [--seed SEED] [--max-language-model-loss SCORE]`
+- `python3 bawdyGUID.py OUTFILE [--limit COUNT] [--beam-width WIDTH] [--seed SEED] [--max-language-model-loss SCORE] [--seen-file PATH]`
 
 Start LanguageTool locally on port 8081 before running the generator. From the
 extracted LanguageTool directory:
@@ -25,6 +25,12 @@ searches grammatical sentence patterns with a bounded beam:
 ```sh
 python3 bawdyGUID.py results.txt --limit 10 --beam-width 256 --seed 1
 ```
+
+Pass `--seen-file seen-guids.txt` to skip GUIDs from earlier runs and append
+newly accepted candidates to that file. Entries use the same format as
+`results.txt`, including the sentence text. Legacy files containing one
+canonical GUID per line are also accepted. Existing entries are retained, and
+`--limit` counts only newly accepted GUIDs.
 
 ## guts
 Searches use words with a minimum Zipf frequency of 3.5, excluding rare

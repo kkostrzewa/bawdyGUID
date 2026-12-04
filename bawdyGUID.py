@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import ast
 import json
 import math
 from functools import lru_cache
@@ -75,6 +76,11 @@ GUID_RE = re.compile(
     r"^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})"
     r"([0-9a-f]{0,4})([0-9a-f]{0,12})$"
 )
+CANONICAL_GUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+    r"[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 
 
 # return a set of all GUID compliant ([0-9a-f]) 1337 words for argument *word*
@@ -114,6 +120,74 @@ def read_bad_words():
 
 def sentence_for_check(words):
     return f"{words[0].upper()}{words[1:]}."
+
+
+def read_seen_guids(path):
+    if path is None:
+        return set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return set()
+    except OSError as error:
+        raise SystemExit(
+            f"Could not read seen GUID file '{path}': {error}"
+        ) from error
+
+    seen_guids = set()
+    for line_number, line in enumerate(lines, start=1):
+        entry = line.strip()
+        if not entry:
+            continue
+        if CANONICAL_GUID_RE.fullmatch(entry):
+            seen_guids.add(entry.lower())
+            continue
+        try:
+            candidate = ast.literal_eval(entry)
+        except (SyntaxError, ValueError):
+            candidate = None
+        guid = (
+            candidate.get("GUID")
+            if isinstance(candidate, dict)
+            else None
+        )
+        if not isinstance(guid, str):
+            raise SystemExit(
+                f"Invalid GUID in seen file '{path}' on line {line_number}: "
+                f"{entry!r}"
+            )
+        if not CANONICAL_GUID_RE.fullmatch(guid):
+            raise SystemExit(
+                f"Invalid GUID in seen file '{path}' on line {line_number}: "
+                f"{entry!r}"
+            )
+        seen_guids.add(guid.lower())
+    return seen_guids
+
+
+def write_seen_guids(path, seen_guids, candidates):
+    if path is None:
+        return
+    new_candidates = []
+    written_guids = set(seen_guids)
+    for candidate in candidates:
+        guid = candidate["GUID"].lower()
+        if guid not in written_guids:
+            new_candidates.append(candidate)
+            written_guids.add(guid)
+    try:
+        existing_text = (
+            path.read_text(encoding="utf-8") if path.exists() else ""
+        )
+        with path.open("a", encoding="utf-8") as outfile:
+            if existing_text and not existing_text.endswith("\n"):
+                outfile.write("\n")
+            for candidate in new_candidates:
+                outfile.write(str(candidate) + "\n")
+    except OSError as error:
+        raise SystemExit(
+            f"Could not update seen GUID file '{path}': {error}"
+        ) from error
 
 
 def has_grammar_errors(sentence):
@@ -340,8 +414,11 @@ def generate_candidates(
     language_model_scorer,
     max_language_model_loss,
     progress=None,
+    seen_guids=None,
 ):
     random_generator = random.Random(seed)
+    if seen_guids is None:
+        seen_guids = set()
     candidates = {}
     role_entries = {
         role: [entry for entry in entries if role in entry["roles"]]
@@ -499,7 +576,7 @@ def generate_candidates(
             if used_length != GUID_LENGTH or not has_bad_word:
                 continue
             candidate = format_candidate(word_entries)
-            if candidate:
+            if candidate and candidate["GUID"].lower() not in seen_guids:
                 candidates.setdefault(candidate["GUID"], candidate)
 
     candidate_list = []
@@ -538,6 +615,11 @@ def parse_args():
     parser.add_argument("--beam-width", type=int, default=256)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument(
+        "--seen-file",
+        type=Path,
+        help="Skip GUIDs listed in this file and record new accepted GUIDs",
+    )
+    parser.add_argument(
         "--max-language-model-loss",
         type=float,
         default=DEFAULT_MAX_LANGUAGE_MODEL_LOSS,
@@ -554,12 +636,18 @@ def main():
     if args.limit < 1 or args.beam_width < 1:
         raise SystemExit("--limit and --beam-width must be positive")
     if (
+        args.seen_file is not None
+        and args.outfile.resolve() == args.seen_file.resolve()
+    ):
+        raise SystemExit("--seen-file must be different from OUTFILE")
+    if (
         not math.isfinite(args.max_language_model_loss)
         or args.max_language_model_loss <= 0
     ):
         raise SystemExit(
             "--max-language-model-loss must be a positive finite number"
         )
+    seen_guids = read_seen_guids(args.seen_file)
 
     check_language_tool_server()
     english_parser = load_english_parser()
@@ -578,11 +666,13 @@ def main():
             language_model_scorer,
             args.max_language_model_loss,
             progress,
+            seen_guids=seen_guids,
         )
 
     with args.outfile.open("w", encoding="utf-8") as outfile:
         for candidate in candidates:
             outfile.write(str(candidate) + "\n")
+    write_seen_guids(args.seen_file, seen_guids, candidates)
     print(f"found {len(candidates)} GUID candidates")
 
 

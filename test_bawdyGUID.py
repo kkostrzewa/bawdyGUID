@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -155,7 +157,11 @@ class GuidTests(unittest.TestCase):
     @patch(
         "bawdyGUID.parse_args",
         return_value=SimpleNamespace(
-            limit=1, beam_width=1, max_language_model_loss=float("nan")
+            outfile=Path("results.txt"),
+            seen_file=None,
+            limit=1,
+            beam_width=1,
+            max_language_model_loss=float("nan"),
         ),
     )
     def test_main_rejects_non_finite_language_model_loss(
@@ -197,6 +203,86 @@ class GuidTests(unittest.TestCase):
         self.assertEqual(1, len(candidates))
         self.assertTrue(candidates[0]["words"].startswith("shit beta"))
         self.assertGreater(len(progress_updates), 0)
+
+    def test_generator_skips_seen_guids(self):
+        entries = [
+            make_entry("shit", "b" * 12, True, {"subject_pronoun"}),
+            make_entry("alpha", "a" * 10, False, {"verb"}),
+            make_entry("beta", "c" * 10, False, {"verb"}),
+            make_entry("gamma", "d" * 10, False, {"object_noun"}),
+        ]
+        seen_candidate = bawdyGUID.format_candidate([
+            {"word": "shit", "gword": "b" * 12, "word_bad": True},
+            {"word": "beta", "gword": "c" * 10, "word_bad": False},
+            {"word": "gamma", "gword": "d" * 10, "word_bad": False},
+        ])
+
+        with (
+            patch("bawdyGUID.has_complete_clause", return_value=True),
+            patch("bawdyGUID.has_grammar_errors", return_value=False),
+        ):
+            candidates = bawdyGUID.generate_candidates(
+                entries,
+                limit=1,
+                beam_width=16,
+                seed=1,
+                english_parser=object(),
+                language_model_scorer=StubScorer(),
+                max_language_model_loss=6.5,
+                seen_guids={seen_candidate["GUID"]},
+            )
+
+        self.assertNotIn(
+            seen_candidate["GUID"],
+            {candidate["GUID"] for candidate in candidates},
+        )
+        self.assertEqual(1, len(candidates))
+
+    def test_read_seen_guids_normalizes_and_ignores_blank_lines(self):
+        guid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        candidate = {"GUID": guid, "words": "an example sentence"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "seen.txt"
+            path.write_text(
+                f"\n{guid.upper()}\n{candidate!r}\n\n", encoding="utf-8"
+            )
+
+            self.assertEqual({guid}, bawdyGUID.read_seen_guids(path))
+
+    def test_read_seen_guids_rejects_malformed_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "seen.txt"
+            path.write_text("not-a-guid\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(SystemExit, "Invalid GUID"):
+                bawdyGUID.read_seen_guids(path)
+
+    def test_write_seen_guids_preserves_existing_entries(self):
+        existing_guid = "11111111-1111-1111-1111-111111111111"
+        new_guid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        new_candidate = {
+            "GUID": new_guid,
+            "words": "an example sentence",
+            "wordCount": 3,
+            "zfill": False,
+            "dashAligned": False,
+            "hasBadWords": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "seen.txt"
+            path.write_text(existing_guid, encoding="utf-8")
+
+            seen_guids = bawdyGUID.read_seen_guids(path)
+            bawdyGUID.write_seen_guids(
+                path,
+                seen_guids,
+                [{"GUID": existing_guid}, new_candidate],
+            )
+
+            self.assertEqual(
+                [existing_guid, str(new_candidate)],
+                path.read_text(encoding="utf-8").splitlines(),
+            )
 
     @patch("bawdyGUID.has_complete_clause", return_value=True)
     @patch("bawdyGUID.has_grammar_errors", return_value=False)
