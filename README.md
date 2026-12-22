@@ -10,7 +10,7 @@ My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to 
 - `pip install -r requirements.txt`
 
 ## running
-- `python3 bawdyGUID.py OUTFILE [--limit COUNT] [--beam-width WIDTH] [--seed SEED] [--max-language-model-loss SCORE] [--seen-file PATH]`
+- `python3 bawdyGUID.py OUTFILE [--limit COUNT] [--beam-width WIDTH] [--seed SEED] [--leet {none,common,all}] [--split-penalty LOSS] [--repeat-penalty LOSS] [--max-language-model-loss SCORE] [--seen-file PATH]`
 
 Start LanguageTool locally on port 8081 before running the generator. From the
 extracted LanguageTool directory:
@@ -38,23 +38,42 @@ dictionary entries that confused the parser. spaCy classifies the remaining
 GUID-encodable words by sentence role, then the search combines them only in
 simple subject/verb/object and related sentence patterns. A spaCy parse must
 also find a finite root verb with its subject. A candidate must use at least
-one cursed word, total exactly 32 hexadecimal characters, and not repeat a
-word consecutively.
+one cursed word, total 32 hexadecimal characters, and not repeat a
+word consecutively. Two-letter words must be on a short list, because frequency
+data treats fragments such as "fa" as words.
 
 Completed candidates are checked by the local LanguageTool server and kept
 only when it reports no grammar errors. Spelling and style matches are ignored.
 DistilGPT2 ranks the remaining candidates by language-model score; it is a
 plausibility heuristic, not semantic validation. The default maximum average
-token loss is 6.5; lower values are stricter, while higher values admit less
+token loss is 10; lower values are stricter, while higher values admit less
 plausible results. The output may contain fewer than `--limit` candidates, or
 none. DistilGPT2 downloads on first run (about 350 MB); scoring runs locally.
 Candidate text is sent only to the local LanguageTool server and parser.
 A second, indeterminate progress bar tracks search states and candidate checks;
 its count is activity, not a percentage of total work.
 
-Letter substitutions apply within words, while `for`/`four`, `to`, and `ate`
-map to `4`, `2`, and `8` only when they are the complete word. This avoids
-changing unrelated words that happen to contain those letter sequences.
+### 1337 levels
+`--leet` picks one of three separate categories. A GUID belongs to the most
+readable level that can spell it, so the categories never overlap.
+
+| level | spelling |
+| --- | --- |
+| `none` | a-f only, `deadbeef` style |
+| `common` (default) | adds g=6, i=1, l=1, o=0, s=5, t=7 |
+| `all` | adds a=4, b=8, e=3, g=9, h=4, z=2, and the whole words for/four=4, to=2, ate=8 |
+
+Too few words are spelled a-f to fill 32 characters, so `none` pads the end
+with up to 16 zeros. Whole-word replacements never apply inside a longer word.
+
+### picking winners
+Candidates are ranked by language-model loss plus two penalties:
+`--split-penalty` for each GUID dash that lands inside a word, and
+`--repeat-penalty` each time a word, or a variant such as die/dies, was already
+used by a better candidate. `splitDashes` in the output counts the split words.
+
+Memory stays around 2 GB for the generator, plus LanguageTool, whatever the
+beam width; a wider beam takes longer and finds better candidates.
 
 ## AI assistance
 AI tools may be used to assist with development. Changes are reviewed by the
@@ -68,6 +87,7 @@ flowchart TD
     sentenceRoles --> sentenceTemplates
     sentenceTemplates --> boundedBeam
     boundedBeam --> formatCandidate
+    formatCandidate --> selectCandidates
 ```
 
 ## references
