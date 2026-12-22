@@ -1,4 +1,5 @@
 from pathlib import Path
+import random
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -29,6 +30,141 @@ class GuidTests(unittest.TestCase):
 
     def test_guidify_accepts_only_hex_words(self):
         self.assertIn("face", bawdyGUID.guidify("face"))
+
+    def test_guidify_none_allows_only_hex_letters(self):
+        self.assertEqual({"beef"}, bawdyGUID.guidify("beef", "none"))
+        self.assertEqual(set(), bawdyGUID.guidify("good", "none"))
+        self.assertEqual(set(), bawdyGUID.guidify("for", "none"))
+
+    def test_guidify_common_replaces_only_letters_outside_hex(self):
+        self.assertEqual({"600d"}, bawdyGUID.guidify("good", "common"))
+        self.assertEqual({"beef"}, bawdyGUID.guidify("beef", "common"))
+        self.assertEqual({"111"}, bawdyGUID.guidify("ill", "common"))
+        self.assertEqual(set(), bawdyGUID.guidify("for", "common"))
+
+    def test_guidify_all_adds_less_readable_spellings(self):
+        self.assertEqual(
+            {"bad", "b4d", "8ad", "84d"}, bawdyGUID.guidify("bad", "all")
+        )
+        self.assertEqual(
+            {"600d", "900d"}, bawdyGUID.guidify("good", "all")
+        )
+
+    def test_guidify_defaults_to_common(self):
+        for word in ("bad", "good", "for"):
+            self.assertEqual(
+                bawdyGUID.guidify(word, "common"), bawdyGUID.guidify(word)
+            )
+
+    def test_guidify_applies_word_substitutions_only_to_exact_words(self):
+        self.assertIn("4", bawdyGUID.guidify("for", "all"))
+        self.assertIn("4", bawdyGUID.guidify("four", "all"))
+        self.assertIn("2", bawdyGUID.guidify("to", "all"))
+        self.assertIn("8", bawdyGUID.guidify("ate", "all"))
+        self.assertNotIn("be4e", bawdyGUID.guidify("before", "all"))
+        self.assertNotIn("fa2", bawdyGUID.guidify("fato", "all"))
+        self.assertNotIn("f8", bawdyGUID.guidify("fate", "all"))
+        self.assertEqual(set(), bawdyGUID.guidify("ten", "all"))
+
+    def test_candidate_level_is_the_least_readable_word(self):
+        def level(*pairs):
+            return bawdyGUID.candidate_level([
+                {"word": word, "gword": gword} for word, gword in pairs
+            ])
+
+        self.assertEqual("none", level(("dead", "dead"), ("beef", "beef")))
+        self.assertEqual("common", level(("dead", "dead"), ("ass", "a55")))
+        self.assertEqual("all", level(("dead", "d34d"), ("ass", "a55")))
+
+    def generate_for_level(self, entries, leet_level):
+        with (
+            patch("bawdyGUID.has_complete_clause", return_value=True),
+            patch("bawdyGUID.has_grammar_errors", return_value=False),
+        ):
+            return bawdyGUID.generate_candidates(
+                entries,
+                limit=10,
+                beam_width=64,
+                seed=1,
+                english_parser=self.english_parser,
+                language_model_scorer=StubScorer(),
+                max_language_model_loss=6.5,
+                leet_level=leet_level,
+            )
+
+    def test_a_to_f_candidates_are_zero_padded(self):
+        candidates = self.generate_for_level([
+            make_entry("babe", "babe", True, {"subject_noun"}),
+            make_entry("defaced", "defaced", False, {"verb"}),
+            make_entry("facade", "facade", False, {"object_noun"}),
+        ], "none")
+        self.assertEqual(
+            ["babedefa-cedf-acad-e000-000000000000"],
+            [candidate["GUID"] for candidate in candidates],
+        )
+        self.assertTrue(candidates[0]["zfill"])
+
+    def test_levels_exclude_more_readable_candidates(self):
+        entries = [
+            {
+                "word": "beast" * 3, "bad": True, "roles": {"subject_noun"},
+                "guid_words": ("bea57" * 3, "b3a57" * 3),
+            },
+            make_entry("defaced", "defaced", False, {"verb"}),
+            make_entry("abcdefabcd", "abcdefabcd", False, {"object_noun"}),
+        ]
+        for level, start in (("common", "bea57"), ("all", "b3a57")):
+            candidates = self.generate_for_level(entries, level)
+            self.assertEqual(
+                [level], [item["leetLevel"] for item in candidates]
+            )
+            self.assertTrue(candidates[0]["GUID"].startswith(start))
+
+    @patch("bawdyGUID.has_grammar_errors", return_value=False)
+    def test_selection_penalizes_variants_of_words_already_used(self, _check):
+        scored = [
+            (1.0, {"words": "the idiot dies", "splitDashes": 1}),
+            (1.1, {"words": "the idiot died", "splitDashes": 1}),
+            (1.5, {"words": "the toilet failed", "splitDashes": 0}),
+        ]
+
+        def select(repeat_penalty, split_penalty=0):
+            return [
+                candidate["words"] for candidate in
+                bawdyGUID.select_candidates(
+                    scored, 2, repeat_penalty, split_penalty,
+                    self.english_parser,
+                )
+            ]
+
+        self.assertEqual(["the idiot dies", "the idiot died"], select(0))
+        self.assertEqual(
+            ["the idiot dies", "the toilet failed"], select(1)
+        )
+        self.assertEqual(
+            ["the toilet failed", "the idiot dies"], select(0, 1)
+        )
+
+    def test_state_pool_is_bounded_and_favors_unsplit_words(self):
+        pool = bawdyGUID.StatePool(10, random.Random(1))
+        entry = {"word": "beef", "bad": True}
+        for index in range(1000):
+            pool.offer((), entry, "beef", 4, True, 4 * (index % 2))
+        self.assertEqual(10, len(pool.groups[(4, True)]))
+        states = pool.take()
+        self.assertEqual(10, len(states))
+        self.assertTrue(all(state[3] == 0 for state in states))
+
+    def test_count_split_dashes(self):
+        def splits(*lengths):
+            return bawdyGUID.count_split_dashes(
+                [{"gword": "a" * length} for length in lengths]
+            )
+
+        self.assertEqual(0, splits(8, 4, 4, 4, 12))
+        self.assertEqual(4, splits(32))
+        self.assertEqual(1, splits(8, 4, 8, 12))
+        self.assertEqual(0, splits(4, 4))
 
     def test_format_candidate_requires_guid_length(self):
         words = [
@@ -194,7 +330,7 @@ class GuidTests(unittest.TestCase):
             limit=1,
             beam_width=16,
             seed=1,
-            english_parser=object(),
+            english_parser=self.english_parser,
             language_model_scorer=StubScorer(),
             max_language_model_loss=6.5,
             progress=lambda: progress_updates.append(None),
@@ -226,7 +362,7 @@ class GuidTests(unittest.TestCase):
                 limit=1,
                 beam_width=16,
                 seed=1,
-                english_parser=object(),
+                english_parser=self.english_parser,
                 language_model_scorer=StubScorer(),
                 max_language_model_loss=6.5,
                 seen_guids={seen_candidate["GUID"]},
@@ -307,7 +443,7 @@ class GuidTests(unittest.TestCase):
             limit=1,
             beam_width=16,
             seed=1,
-            english_parser=object(),
+            english_parser=self.english_parser,
             language_model_scorer=StubScorer(),
             max_language_model_loss=6.5,
         )
@@ -338,7 +474,7 @@ class GuidTests(unittest.TestCase):
             limit=10,
             beam_width=16,
             seed=1,
-            english_parser=object(),
+            english_parser=self.english_parser,
             language_model_scorer=StubScorer(),
             max_language_model_loss=6.5,
         )

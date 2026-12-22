@@ -2,9 +2,12 @@
 
 import argparse
 import ast
+from collections import Counter
 import json
 import math
 from functools import lru_cache
+import heapq
+from itertools import product
 from pathlib import Path
 import random
 import re
@@ -33,9 +36,16 @@ BAD_WORDS_URL = "https://www.cs.cmu.edu/~biglou/resources/bad-words.txt"
 LANGUAGE_TOOL_URL = "http://localhost:8081/v2/check"
 LANGUAGE_MODEL_ID = "distilgpt2"
 LANGUAGE_MODEL_BATCH_SIZE = 16
-DEFAULT_MAX_LANGUAGE_MODEL_LOSS = 6.5
+DEFAULT_MAX_LANGUAGE_MODEL_LOSS = 10.0
 MIN_COMMON_WORD_ZIPF = 3.5
+# Frequency lists rank fragments such as "fa" and "ee" as common words.
+SHORT_WORDS = {
+    "a", "ad", "am", "an", "as", "at", "be", "bi", "do", "go", "he", "hi",
+    "i", "if", "is", "it", "me", "no", "of", "oh", "on", "or", "ox", "so",
+    "to", "up", "us", "we",
+}
 SUBJECT_DEPENDENCIES = {"nsubj", "nsubjpass", "csubj", "csubjpass"}
+CONTENT_PARTS_OF_SPEECH = {"ADJ", "ADV", "NOUN", "PROPN", "VERB"}
 SUBJECT_PRONOUNS = {"he", "i", "it", "she", "they", "we", "you"}
 OBJECT_PRONOUNS = {"her", "him", "it", "me", "them", "us", "you"}
 SENTENCE_TEMPLATES = (
@@ -52,26 +62,59 @@ SENTENCE_TEMPLATES = (
         "determiner", "adjective", "subject_noun", "verb",
         "determiner", "object_noun",
     ),
+    ("subject_noun", "verb", "adjective", "object_noun"),
+    ("adjective", "subject_noun", "verb", "object_noun"),
+    ("adjective", "subject_noun", "verb", "adjective", "object_noun"),
+    (
+        "adjective", "subject_noun", "verb",
+        "adjective", "adjective", "object_noun",
+    ),
     ("subject_pronoun", "linking_verb", "adjective"),
     ("subject_pronoun", "linking_verb", "adjective", "adverb"),
 )
 
 # 1337 subs, from https://nedbatchelder.com/text/hexwords.html
-SUBSTITUTIONS = [
-    ("for", "4"),
-    ("four", "4"),
-    ("to", "2"),
-    ("ate", "8"),
-    ("ten", "10"),
-    ("g", "6"),
-    ("l", "1"),
-    ("i", "1"),
-    ("o", "0"),
-    ("s", "5"),
-    ("t", "7"),
-]
+# and https://www.omnicalculator.com/what-letters-look-like-numbers
+# Each letter maps to the digits that may stand in for it.
+HEX_LETTERS = "abcdef"
+COMMON_LETTER_SUBSTITUTIONS = {
+    "g": "6",
+    "i": "1",
+    "l": "1",
+    "o": "0",
+    "s": "5",
+    "t": "7",
+}
+ALL_LETTER_SUBSTITUTIONS = {
+    **COMMON_LETTER_SUBSTITUTIONS,
+    "a": "4",
+    "b": "8",
+    "e": "3",
+    "g": "69",
+    "h": "4",
+    "z": "2",
+}
+# These replace a complete word, never part of one.
+WORD_SUBSTITUTIONS = {
+    "for": "4",
+    "four": "4",
+    "to": "2",
+    "ate": "8",
+}
+# level: (letter substitutions, whole-word substitutions)
+LEET_LEVELS = {
+    "none": ({}, {}),
+    "common": (COMMON_LETTER_SUBSTITUTIONS, {}),
+    "all": (ALL_LETTER_SUBSTITUTIONS, WORD_SUBSTITUTIONS),
+}
+DEFAULT_LEET_LEVEL = "common"
+# Too few words are spelled a-f to fill a GUID, so allow trailing zeros there.
+MAX_ZERO_PADDING = {"none": 16, "common": 0, "all": 0}
+DEFAULT_REPEAT_PENALTY = 1.0
+DEFAULT_SPLIT_PENALTY = 1.0
+SPLIT_SAMPLING_ODDS = 3
+DASH_POSITIONS = (8, 12, 16, 20)
 
-HEX_CHARS_RE = re.compile(r"^[0-9a-f]+$")
 GUID_RE = re.compile(
     r"^([0-9a-f]{0,8})([0-9a-f]{0,4})([0-9a-f]{0,4})"
     r"([0-9a-f]{0,4})([0-9a-f]{0,12})$"
@@ -84,29 +127,41 @@ CANONICAL_GUID_RE = re.compile(
 
 
 # return a set of all GUID compliant ([0-9a-f]) 1337 words for argument *word*
+# every occurrence of a letter is written the same way within a word
 @lru_cache(maxsize=None)
-def guidify(word):
-    guid_words = set()
-    applicable_substitutions = [
-        replacement for replacement in SUBSTITUTIONS
-        if replacement[0] in word
+def guidify(word, leet_level=DEFAULT_LEET_LEVEL):
+    letter_substitutions, word_substitutions = LEET_LEVELS[leet_level]
+    letters = sorted(set(word))
+    spellings = [
+        (letter if letter in HEX_LETTERS else "")
+        + letter_substitutions.get(letter, "")
+        for letter in letters
     ]
-
-    for substitution_mask in range(2 ** len(applicable_substitutions)):
-        substituted_word = word
-
-        for index, (source, replacement) in enumerate(
-            applicable_substitutions
-        ):
-            if (2**index) & substitution_mask:
-                substituted_word = substituted_word.replace(
-                    source, replacement
-                )
-
-        # if we are 0-9a-f, then accept
-        if HEX_CHARS_RE.match(substituted_word):
-            guid_words.add(substituted_word)
+    guid_words = {
+        word.translate(str.maketrans(dict(zip(letters, choice))))
+        for choice in product(*spellings)
+    }
+    if word in word_substitutions:
+        guid_words.add(word_substitutions[word])
     return guid_words
+
+
+# return the most readable level that can spell *word* as *guid_word*
+def spelling_level(word, guid_word):
+    for level in LEET_LEVELS:
+        if guid_word in guidify(word, level):
+            return level
+    return None
+
+
+def candidate_level(word_entries):
+    used_levels = {
+        spelling_level(entry["word"], entry["gword"])
+        for entry in word_entries
+    }
+    if None in used_levels:
+        return None
+    return max(used_levels, key=list(LEET_LEVELS).index)
 
 
 def read_bad_words():
@@ -289,11 +344,12 @@ def check_language_tool_server():
         raise SystemExit(str(error)) from None
 
 
-def is_common_guid_word(word):
+def is_common_guid_word(word, leet_level):
     return (
         word.isalpha()
+        and (len(word) > 2 or word in SHORT_WORDS)
         and zipf_frequency(word, "en") >= MIN_COMMON_WORD_ZIPF
-        and bool(guidify(word))
+        and bool(guidify(word, leet_level))
     )
 
 
@@ -352,18 +408,20 @@ def classify_word_roles(entries, english_parser):
     return [entry for entry in entries if entry["roles"]]
 
 
-def build_guidified_words(words, bad_words, english_parser):
+def build_guidified_words(
+    words, bad_words, english_parser, leet_level=DEFAULT_LEET_LEVEL
+):
     entries = []
     eligible_words = sorted(
         word for word in words
-        if len(word) <= GUID_LENGTH and is_common_guid_word(word)
+        if len(word) <= GUID_LENGTH and is_common_guid_word(word, leet_level)
     )
     with alive_bar(
         len(eligible_words), title="Finding common GUID words"
     ) as progress:
         for word in eligible_words:
             progress()
-            guid_words = guidify(word)
+            guid_words = guidify(word, leet_level)
             if guid_words:
                 entries.append({
                     "word": word,
@@ -387,6 +445,22 @@ def dash_alignment(word_entries):
     return False
 
 
+# count the GUID dashes strictly inside the span from *start* to *end*
+def split_dashes(start, end):
+    return sum(start < dash < end for dash in DASH_POSITIONS)
+
+
+# count the GUID dashes that land inside a word instead of between words
+def count_split_dashes(word_entries):
+    splits = 0
+    start = 0
+    for entry in word_entries:
+        end = start + len(entry["gword"])
+        splits += split_dashes(start, end)
+        start = end
+    return splits
+
+
 def format_candidate(word_entries):
     guid = "".join(entry["gword"] for entry in word_entries)
     match = GUID_RE.fullmatch(guid)
@@ -401,8 +475,97 @@ def format_candidate(word_entries):
         "wordCount": len(word_entries),
         "zfill": len(match[0]) != GUID_LENGTH,
         "dashAligned": dash_alignment(word_entries),
+        "splitDashes": count_split_dashes(word_entries),
         "hasBadWords": any(entry["word_bad"] for entry in word_entries),
+        "leetLevel": candidate_level(word_entries),
     }
+
+
+# A random sample of partial sentences, favoring those with fewer split dashes.
+# States are grouped by length and whether they are bawdy yet, and each group
+# keeps at most *size* of them, so memory does not grow with the vocabulary.
+class StatePool:
+    def __init__(self, size, random_generator):
+        self.size = size
+        self.random = random_generator
+        self.groups = {}
+        self.offered = 0
+
+    def offer(self, used_entries, entry, guid_word, length, bad, splits):
+        # weighted reservoir sampling: the highest keys are the sample
+        key = self.random.random() ** (SPLIT_SAMPLING_ODDS ** splits)
+        group = self.groups.setdefault((length, bad), [])
+        if len(group) >= self.size and key <= group[0][0]:
+            return
+        self.offered += 1  # breaks ties, so states are never compared
+        word_entry = {
+            "word": entry["word"],
+            "gword": guid_word,
+            "word_bad": entry["bad"],
+        }
+        state = (used_entries + (word_entry,), length, bad, splits)
+        item = (key, self.offered, state)
+        if len(group) < self.size:
+            heapq.heappush(group, item)
+        else:
+            heapq.heapreplace(group, item)
+
+    def take(self):
+        if not self.groups:
+            return []
+        group_keys = self.random.sample(
+            list(self.groups), min(self.size, len(self.groups))
+        )
+        quota = max(1, self.size // len(group_keys))
+        chosen = []
+        leftover = []
+        for group_key in group_keys:
+            group = sorted(self.groups[group_key], reverse=True)
+            chosen.extend(group[:quota])
+            leftover.extend(group[quota:])
+        leftover.sort(reverse=True)
+        chosen.extend(leftover[:self.size - len(chosen)])
+        return [state for _, _, state in chosen]
+
+
+# Best score first, after adding *split_penalty* for each dash inside a word
+# and *repeat_penalty* for each earlier use of a word or a variant of it.
+def select_candidates(
+    scored_candidates,
+    limit,
+    repeat_penalty,
+    split_penalty,
+    english_parser,
+    progress=None,
+):
+    remaining = []
+    for score, candidate in scored_candidates:
+        sentence = sentence_for_check(candidate["words"])
+        lemmas = {
+            token.lemma_.lower() for token in english_parser(sentence)
+            if token.pos_ in CONTENT_PARTS_OF_SPEECH
+        }
+        score += split_penalty * candidate["splitDashes"]
+        remaining.append((score, candidate, sentence, lemmas))
+
+    uses = Counter()
+    accepted = []
+    while remaining and len(accepted) < limit:
+        best = min(
+            remaining,
+            key=lambda item: (
+                item[0] + repeat_penalty * sum(uses[x] for x in item[3])
+            ),
+        )
+        remaining.remove(best)
+        if progress is not None:
+            progress()
+        _, candidate, sentence, lemmas = best
+        if has_grammar_errors(sentence):
+            continue
+        accepted.append(candidate)
+        uses.update(lemmas)
+    return accepted
 
 
 def generate_candidates(
@@ -415,10 +578,14 @@ def generate_candidates(
     max_language_model_loss,
     progress=None,
     seen_guids=None,
+    leet_level=None,
+    repeat_penalty=0,
+    split_penalty=0,
 ):
     random_generator = random.Random(seed)
     if seen_guids is None:
         seen_guids = set()
+    max_padding = MAX_ZERO_PADDING.get(leet_level, 0)
     candidates = {}
     role_entries = {
         role: [entry for entry in entries if role in entry["roles"]]
@@ -431,7 +598,7 @@ def generate_candidates(
         if any(not choices for choices in slot_entries):
             continue
         suffix_lengths = [set() for _ in range(len(template) + 1)]
-        suffix_lengths[-1].add(0)
+        suffix_lengths[-1].update(range(max_padding + 1))
         for index in range(len(template) - 1, -1, -1):
             slot_lengths = {
                 len(guid_word)
@@ -467,10 +634,11 @@ def generate_candidates(
                         )
             viable_choices.append(by_used_length)
 
-        beam = [((), 0, False)]
+        beam = [((), 0, False, 0)]
         for index, choices in enumerate(slot_entries):
-            next_states = {}
-            for used_entries, used_length, has_bad_word in beam:
+            pool = StatePool(beam_width, random_generator)
+            is_last_slot = index == len(slot_entries) - 1
+            for used_entries, used_length, has_bad_word, splits in beam:
                 if progress is not None:
                     progress()
                 previous_word = (
@@ -509,73 +677,29 @@ def generate_candidates(
                     )
 
                 for entry, guid_words in selected:
+                    next_bad = has_bad_word or entry["bad"]
+                    if is_last_slot and not next_bad:
+                        continue
                     for guid_word in guid_words:
                         next_length = used_length + len(guid_word)
-                        word_entry = {
-                            "word": entry["word"],
-                            "gword": guid_word,
-                            "word_bad": entry["bad"],
-                        }
-                        next_entries = used_entries + (word_entry,)
-                        state_key = tuple(
-                            (item["word"], item["gword"])
-                            for item in next_entries
-                        )
-                        next_states[state_key] = (
-                            next_entries,
+                        pool.offer(
+                            used_entries,
+                            entry,
+                            guid_word,
                             next_length,
-                            has_bad_word or entry["bad"],
+                            next_bad,
+                            splits + split_dashes(used_length, next_length),
                         )
-            if len(next_states) <= beam_width:
-                beam = list(next_states.values())
-            else:
-                grouped_states = {}
-                for state in next_states.values():
-                    grouped_states.setdefault(
-                        (state[1], state[2]), []
-                    ).append(state)
-                group_keys = random_generator.sample(
-                    list(grouped_states),
-                    min(beam_width, len(grouped_states)),
-                )
-                quota = max(1, beam_width // len(group_keys))
-                beam = []
-                remaining_states = []
-                for key in group_keys:
-                    grouped = grouped_states[key]
-                    if len(grouped) <= quota:
-                        beam.extend(grouped)
-                    else:
-                        selected_indices = set(
-                            random_generator.sample(
-                                range(len(grouped)), quota
-                            )
-                        )
-                        beam.extend(
-                            state for index, state in enumerate(grouped)
-                            if index in selected_indices
-                        )
-                        remaining_states.extend(
-                            state for index, state in enumerate(grouped)
-                            if index not in selected_indices
-                        )
-                if len(beam) < beam_width and remaining_states:
-                    beam.extend(
-                        random_generator.sample(
-                            remaining_states,
-                            min(
-                                beam_width - len(beam),
-                                len(remaining_states),
-                            ),
-                        )
-                    )
+            beam = pool.take()
             if not beam:
                 break
 
-        for word_entries, used_length, has_bad_word in beam:
-            if used_length != GUID_LENGTH or not has_bad_word:
+        for word_entries, used_length, has_bad_word, _ in beam:
+            if used_length < GUID_LENGTH - max_padding or not has_bad_word:
                 continue
             candidate = format_candidate(word_entries)
+            if leet_level and candidate["leetLevel"] != leet_level:
+                continue
             if candidate and candidate["GUID"].lower() not in seen_guids:
                 candidates.setdefault(candidate["GUID"], candidate)
 
@@ -590,22 +714,18 @@ def generate_candidates(
         for candidate in candidate_list
     ]
     scores = language_model_scorer.score_sentences(sentences, progress)
-    ranked_candidates = sorted(
-        zip(scores, candidate_list), key=lambda scored: scored[0]
+    return select_candidates(
+        [
+            (score, candidate)
+            for score, candidate in zip(scores, candidate_list)
+            if score <= max_language_model_loss
+        ],
+        limit,
+        repeat_penalty,
+        split_penalty,
+        english_parser,
+        progress,
     )
-    accepted_candidates = []
-    for score, candidate in ranked_candidates:
-        if score > max_language_model_loss:
-            break
-        if progress is not None:
-            progress()
-        sentence = sentence_for_check(candidate["words"])
-        if has_grammar_errors(sentence):
-            continue
-        accepted_candidates.append(candidate)
-        if len(accepted_candidates) == limit:
-            break
-    return accepted_candidates
 
 
 def parse_args():
@@ -614,6 +734,36 @@ def parse_args():
     parser.add_argument("--limit", type=int, default=1000)
     parser.add_argument("--beam-width", type=int, default=256)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--leet",
+        choices=tuple(LEET_LEVELS),
+        default=DEFAULT_LEET_LEVEL,
+        help=(
+            "1337 category to generate: none (a-f only, zero-padded), "
+            "common (lookalike digits for letters outside a-f), or all "
+            "(needs at least one less readable substitution) "
+            f"(default: {DEFAULT_LEET_LEVEL})"
+        ),
+    )
+    parser.add_argument(
+        "--repeat-penalty",
+        type=float,
+        default=DEFAULT_REPEAT_PENALTY,
+        help=(
+            "Loss added each time a candidate reuses a word, or a variant "
+            "of it, from one already picked; 0 ranks by loss alone "
+            f"(default: {DEFAULT_REPEAT_PENALTY})"
+        ),
+    )
+    parser.add_argument(
+        "--split-penalty",
+        type=float,
+        default=DEFAULT_SPLIT_PENALTY,
+        help=(
+            "Loss added for each GUID dash that falls inside a word "
+            f"(default: {DEFAULT_SPLIT_PENALTY})"
+        ),
+    )
     parser.add_argument(
         "--seen-file",
         type=Path,
@@ -647,6 +797,10 @@ def main():
         raise SystemExit(
             "--max-language-model-loss must be a positive finite number"
         )
+    for name in ("repeat_penalty", "split_penalty"):
+        if not math.isfinite(getattr(args, name)) or getattr(args, name) < 0:
+            option = name.replace("_", "-")
+            raise SystemExit(f"--{option} must be zero or more")
     seen_guids = read_seen_guids(args.seen_file)
 
     check_language_tool_server()
@@ -654,7 +808,10 @@ def main():
     language_model_scorer = LanguageModelScorer()
     bad_words = read_bad_words()
     entries = build_guidified_words(
-        bad_words | english_words_lower_alpha_set, bad_words, english_parser
+        bad_words | english_words_lower_alpha_set,
+        bad_words,
+        english_parser,
+        args.leet,
     )
     with alive_bar(title="Searching GUID candidates") as progress:
         candidates = generate_candidates(
@@ -667,6 +824,9 @@ def main():
             args.max_language_model_loss,
             progress,
             seen_guids=seen_guids,
+            leet_level=args.leet,
+            repeat_penalty=args.repeat_penalty,
+            split_penalty=args.split_penalty,
         )
 
     with args.outfile.open("w", encoding="utf-8") as outfile:
