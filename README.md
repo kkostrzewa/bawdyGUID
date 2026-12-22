@@ -3,6 +3,8 @@ Python script to generate GUIDs with words, looking for bawdy text.
 
 **My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to the perfect 32 bit hex value, `0xdeadbeef`.**
 
+You may pick winners on this [Google Form](https://docs.google.com/forms/d/e/1FAIpQLSemNVUFTLjZZWJkU1bql1-LoElf-cIfOUUSHho_noF0-GQeEA/viewform)
+
 Originally an excuse to kick the tires on python, it became an execuse for agentic development.
 
 For the [hand written python](https://github.com/kkostrzewa/bawdyGUID/releases/tag/pre-agentic), an uninterrupted run is **s** to the **l** to the **o** to the **w**. Like, heat death of the universe slow. I did get a few bawdy GUIDs though.
