@@ -72,8 +72,8 @@ Candidates are ranked by language-model loss plus two penalties:
 `--repeat-penalty` each time a word, or a variant such as die/dies, was already
 used by a better candidate. `splitDashes` in the output counts the split words.
 
-Memory stays around 2 GB for the generator, plus LanguageTool, whatever the
-beam width; a wider beam takes longer and finds better candidates.
+The generator peaked at about 2 GB in runs up to `--beam-width 4096`, plus about
+1 GB for LanguageTool. A wider beam takes longer but has more to choose from.
 
 ## AI assistance
 AI tools may be used to assist with development. Changes are reviewed by the
