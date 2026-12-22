@@ -1,7 +1,13 @@
 # bawdyGUID
-Python script to generate GUIDs with words, looking for bawdy text. Also an excuse to kick the tires on python. An uninterrupted run is **s** to the **l** to the **o** to the **w**.
+Python script to generate GUIDs with words, looking for bawdy text. 
 
-My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to the perfect 32 bit hex value, **0xdeadbeef**.
+**My motiviation was to algorithmically find the perfect GUID (or GUIDs), akin to the perfect 32 bit hex value, `0xdeadbeef`.**
+
+Originally an excuse to kick the tires on python, it became an execuse for agentic development.
+
+For the [hand written python](https://github.com/kkostrzewa/bawdyGUID/releases/tag/pre-agentic), an uninterrupted run is **s** to the **l** to the **o** to the **w**. Like, heat death of the universe slow. I did get a few bawdy GUIDs though.
+
+The agentic python took a different approach, and can generate many GUIDs that will cause you to clutch your pearls.
 
 ## installing
 - python 3
